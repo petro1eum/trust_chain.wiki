@@ -1,1 +1,1 @@
-Welcome to the trust_chain wiki!
+Welcome to the TrustChain wiki!
