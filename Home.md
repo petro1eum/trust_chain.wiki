@@ -2,7 +2,7 @@
 
 Use [TrustChain 3.3.0](https://pypi.org/project/trustchain/3.3.0/) to sign a tool response and give someone else a portable record to verify. Python 3.10+ and the open-source package are enough for the first example.
 
-**[Make your first receipt →](https://github.com/petro1eum/trust_chain/wiki/Getting-Started)** · [Быстрый старт на русском](https://github.com/petro1eum/trust_chain/blob/main/QUICK_START.md) · [Code and reference documents](https://github.com/petro1eum/trust_chain/blob/main/docs/README.md)
+**[Make your first receipt →](https://github.com/petro1eum/trust_chain/wiki/Getting-Started)** · [Быстрый старт на русском](https://github.com/petro1eum/trust_chain/wiki/Getting-Started-RU) · [Code and reference documents](https://github.com/petro1eum/trust_chain/blob/main/docs/README.md)
 
 ## Choose a task
 
