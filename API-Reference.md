@@ -1,219 +1,85 @@
-# API Reference
+# API reference
 
-Complete API documentation for TrustChain.
+This guide covers the public signing and verification paths in [TrustChain 3.3.0](https://pypi.org/project/trustchain/3.3.0/). See [Getting started](https://github.com/petro1eum/trust_chain/wiki/Getting-Started) for a complete two-process example. Links to the repository track `main`.
 
-## Core Classes
-
-### TrustChain
-
-The main class for creating and verifying signed tools.
+## Core classes
 
 ```python
-from trustchain import TrustChain
+from trustchain import TrustChain, TrustChainConfig
 
-tc = TrustChain(config=None)
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
 ```
 
-#### Methods
+| Operation | Return or effect |
+| --- | --- |
+| `@tc.tool("name")` | Decorate a function. Its call returns a `SignedResponse` with the function output in `.data`. |
+| `tc.sign(tool_id, data, ...)` | Sign data supplied by the caller. The caller chooses the label. |
+| `tc.verify(response)` | Check a live `SignedResponse` or compatible dictionary. Returns a boolean and can raise `NonceReplayError`. |
+| `tc.verify_chain(responses)` | Verify a linear list of responses, including the preceding signature links. This uses live verification. |
+| `tc.export_public_key()` | Return the Base64 public key used for verification. |
+| `tc.get_key_id()` | Return the key identifier. A verifier still needs a trusted key. |
+| `tc.get_tool_schema(tool_id, format="openai")` | Return a registered tool's schema. `tc.get_tools_schema(format="anthropic")` returns all schemas in the requested format. |
+| `tc.get_stats()` | Return instance statistics. |
 
-| Method | Description |
-|--------|-------------|
-| `tool(tool_id, **options)` | Decorator to create a signed tool |
-| `verify(response)` | Verify a signed response |
-| `verify_chain(responses)` | Verify a chain of linked responses |
-| `get_key_id()` | Get the public key identifier |
-| `get_tool_schema(tool_id, format)` | Get OpenAI/Anthropic schema for a tool |
-| `get_tools_schema(format)` | Get schemas for all tools |
-| `get_stats()` | Get usage statistics |
+[Python exports](https://github.com/petro1eum/trust_chain/blob/main/trustchain/__init__.py) · [Core implementation](https://github.com/petro1eum/trust_chain/blob/main/trustchain/v2/core.py) · [Async API](https://github.com/petro1eum/trust_chain/blob/main/trustchain/v2/async_core.py)
 
-### TrustChainConfig
+## SignedResponse
 
-Configuration options for TrustChain.
+A response includes `tool_id`, `data`, `signature`, `timestamp` and, when enabled, `nonce`. Inspect `parent_signature` for a previous step. Preserve the complete envelope when exchanging evidence. Reconstructing it from a few display fields can discard signed information.
 
-```python
-from trustchain import TrustChainConfig
+The signing API also accepts optional attribution fields including `signer_role` and `input_hash`. A signed label identifies what the signer asserted. Evaluate the key's custody and the mapping from a tool to its authorized key separately. [Attribution details](https://github.com/petro1eum/trust_chain/blob/main/docs/ATTRIBUTION_AND_VALIDITY.md)
 
-config = TrustChainConfig(
-    algorithm="ed25519",         # Signature algorithm
-    enable_nonce=True,           # Enable replay protection
-    enable_cache=True,           # Enable response caching
-    cache_ttl=3600,              # Cache TTL in seconds
-    nonce_ttl=86400,             # Nonce TTL in seconds
-    max_cached_responses=1000,   # Max cached responses
-    enable_metrics=False,        # Enable Prometheus metrics
-    storage_backend="memory",    # "memory" or "redis"
-    redis_url=None,              # Redis URL for distributed mode
-)
-```
+## Receipt API
 
-### SignedResponse
+| Operation | Result |
+| --- | --- |
+| `build_receipt(response, public_key_b64, key_id=...)` | Build a portable `Receipt`. The key ID is optional. |
+| `receipt.save(path)`, `receipt.to_json()`, `receipt.to_dict()` | Write or serialize the receipt. |
+| `Receipt.load(source)` | Read a file, JSON string or dictionary. Loading alone performs no authorization. |
+| `receipt.verify(expected_public_key_b64=pin)` | Check the receipt against a trusted public key. |
+| `verify_receipt(source, expected_public_key_b64=pin, max_age_seconds=300)` | Load and check in one call with an optional age limit in seconds. |
 
-Represents a cryptographically signed tool response.
+Supply a nonempty pin from an independent source. Fail closed on missing expected keys, load errors or a failed check.
 
-```python
-@dataclass
-class SignedResponse:
-    data: Any                           # Function return value
-    signature: str                      # Base64 Ed25519 signature
-    signature_id: str                   # Unique ID
-    timestamp: float                    # Unix timestamp
-    nonce: str                          # Replay protection nonce
-    tool_id: str                        # Tool identifier
-    parent_signature: Optional[str]     # Chain link
-    is_verified: bool                   # Verification status
-```
+| `ReceiptVerification` field | How to read it |
+| --- | --- |
+| `valid` | Overall result for the checks requested. A key mismatch can make it false even if `signature_ok` is true. |
+| `signature_ok` | Verification of the envelope against the embedded key. |
+| `identity_ok` | Optional identity material check. The receipt API checks the certificate representation. Full PKIX, identity and revocation policy require a separate validation path. |
+| `witnesses_ok` | Result of the optional witness checks. |
+| `errors`, `warnings` | Review details before accepting the result. |
 
----
+An absent optional check can return `None`. If a policy requires a witness, check for explicit success with the expected witness. Apply any required authorization separately.
 
-## Chain of Trust
+[Receipt implementation](https://github.com/petro1eum/trust_chain/blob/main/trustchain/receipt.py) · [Format and CLI](https://github.com/petro1eum/trust_chain/blob/main/docs/RECEIPTS.md) · [Mismatch examples](https://github.com/petro1eum/trust_chain/wiki/Examples)
 
-### Linking Operations
+## Storage and replay
 
-```python
-step1 = tc._signer.sign("search", {"query": "data"})
-step2 = tc._signer.sign("analyze", {"result": 100}, parent_signature=step1.signature)
-step3 = tc._signer.sign("report", {"text": "Done"}, parent_signature=step2.signature)
-```
+| Setting | Scope |
+| --- | --- |
+| `chain_storage="memory"` | Temporary operation history for an example or test. |
+| `chain_storage="postgres"` | Default log backend. Provide `chain_dsn` or `TC_VERIFIABLE_LOG_DSN`. |
+| `TC_STRICT_CHAIN=1` | Reject missing PostgreSQL configuration instead of falling back to memory. |
+| `nonce_backend`, `nonce_ttl` | Where replay state lives and how long it is retained. The defaults are memory and 300 seconds. |
+| `storage_backend` | Response cache, separate from the operation log and nonce store. |
 
-### Verifying a Chain
+[Configuration](https://github.com/petro1eum/trust_chain/blob/main/trustchain/v2/config.py) · [Nonce storage](https://github.com/petro1eum/trust_chain/blob/main/trustchain/v2/nonce_storage.py) · [Chain of trust](https://github.com/petro1eum/trust_chain/wiki/Architecture#chain-of-trust)
 
-```python
-chain = [step1, step2, step3]
-is_valid = tc.verify_chain(chain)  # True if all links valid
-```
+## Additional APIs
 
----
+| Task | Entry point | What to keep |
+| --- | --- | --- |
+| Register a local tool identity | [`ToolRegistry`](https://github.com/petro1eum/trust_chain/blob/main/trustchain/v2/certificate.py) from `trustchain.v2.certificate` | Review the function, owner and requested permissions before certification. Verify the registered code and revocation state. |
+| Produce and verify inclusion proofs | [`MerkleTree.from_chunks` and `verify_proof`](https://github.com/petro1eum/trust_chain/blob/main/trustchain/v2/merkle.py) | Keep the trusted root separate from an untrusted proof. |
+| Convert to a transport event | [`TrustEvent.from_signed_response`](https://github.com/petro1eum/trust_chain/blob/main/trustchain/v2/events.py) | Retain the original envelope if the consumer must reverify it. |
+| Work with multiple tenants | [`TenantManager.get_or_create`](https://github.com/petro1eum/trust_chain/blob/main/trustchain/v2/tenants.py) | Resolve the tenant from an authorized application context. Review storage and key isolation for each tenant. |
+| Connect external tools | [MCP](https://github.com/petro1eum/trust_chain/blob/main/trustchain/integrations/mcp.py) and [LangChain](https://github.com/petro1eum/trust_chain/blob/main/trustchain/integrations/langchain.py) | Install the corresponding extras. Check the tool allowlist and the caller's authority before execution. |
 
-## Schema Generation
+## CLI
 
-### OpenAI Format
+- `tc receipt show FILE` displays a receipt. `tc receipt verify FILE --pin KEY --json` verifies it.
+- `tc receipt verify --help` documents `--max-age`, `--strict` and the exit codes. A script should inspect both the exit status and the requested checks.
+- `tc standards export FILE --format scitt -o result.json` creates an interoperability wrapper. Preserve the original receipt.
+- `tc-verify` is a separate command for exported chain logs. Use `tc receipt verify` for a single `.tcreceipt`.
 
-```python
-schema = tc.get_tool_schema("weather")
-# {
-#   "type": "function",
-#   "function": {
-#     "name": "weather",
-#     "description": "Get weather data",
-#     "parameters": {...}
-#   }
-# }
-```
-
-### Anthropic Format
-
-```python
-schema = tc.get_tool_schema("weather", format="anthropic")
-# {
-#   "name": "weather",
-#   "description": "Get weather data",
-#   "input_schema": {...}
-# }
-```
-
-### All Tools
-
-```python
-all_schemas = tc.get_tools_schema()
-```
-
----
-
-## Merkle Trees
-
-For verifying large documents without loading entire content.
-
-### Building a Tree
-
-```python
-from trustchain.v2.merkle import MerkleTree, verify_proof
-
-chunks = ["Page 1...", "Page 2...", "Page 3..."]
-tree = MerkleTree.from_chunks(chunks)
-
-print(tree.root)  # Single hash for entire document
-```
-
-### Getting a Proof
-
-```python
-proof = tree.get_proof(1)  # Proof for Page 2
-```
-
-### Verifying a Chunk
-
-```python
-is_valid = verify_proof(chunks[1], proof, tree.root)
-```
-
----
-
-## CloudEvents
-
-Standard event format for Kafka integration.
-
-```python
-from trustchain.v2.events import TrustEvent
-
-event = TrustEvent.from_signed_response(
-    response,
-    source="/agent/my-bot/tool/weather"
-)
-
-# JSON for Kafka
-json_str = event.to_json()
-
-# Kafka headers
-headers = event.to_kafka_headers()
-```
-
----
-
-## Multi-Tenancy
-
-For SaaS applications with multiple customers.
-
-```python
-from trustchain.v2.tenants import TenantManager
-
-manager = TenantManager(
-    key_storage_dir="./keys",
-    redis_url="redis://localhost:6379"
-)
-
-tc_acme = manager.get_or_create("acme_corp")
-tc_beta = manager.get_or_create("beta_inc")
-
-# Each tenant has isolated keys
-```
-
----
-
-## Integrations
-
-### LangChain
-
-```python
-from trustchain.integrations.langchain import to_langchain_tools
-
-lc_tools = to_langchain_tools(tc)
-# Use with LangChain agents
-```
-
-### MCP Server
-
-```python
-from trustchain.integrations.mcp import serve_mcp
-
-serve_mcp(tc)  # Starts MCP server for Claude Desktop
-```
-
----
-
-## Exceptions
-
-| Exception | Description |
-|-----------|-------------|
-| `NonceReplayError` | Nonce was already used (replay attack) |
-| `SignatureVerificationError` | Signature is invalid |
-| `TrustChainError` | Base exception class |
+[Examples](https://github.com/petro1eum/trust_chain/wiki/Examples) · [Troubleshooting](https://github.com/petro1eum/trust_chain/wiki/FAQ) · [Home](https://github.com/petro1eum/trust_chain/wiki/Home)

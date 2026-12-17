@@ -1,83 +1,86 @@
-# Getting Started
+# Getting started
 
-This guide will help you get TrustChain up and running in 5 minutes.
+Here one Python process issues a receipt. A second process checks it without the original signing key, database or agent. The example uses synthetic data in a new directory.
 
-## Installation
+## 1. Install
+
+Use Python 3.10+ on macOS or Linux.
 
 ```bash
-pip install trustchain
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install "trustchain==3.3.0"
+python -m pip check
 ```
 
-## Basic Usage
+## 2. Sign the result
 
-### 1. Create a TrustChain Instance
+Save this as `issue.py`. It writes one receipt and prints only the **public** key.
 
 ```python
-from trustchain import TrustChain
+from trustchain import TrustChain, TrustChainConfig, build_receipt
 
-tc = TrustChain()
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
+
+@tc.tool("pack")
+def pack(boxes: int, size: int) -> dict:
+    return {"units": boxes * size}
+
+answer = pack(3, 8)
+key = tc.export_public_key()
+build_receipt(answer, key).save("packing.tcreceipt")
+print(key)
 ```
 
-### 2. Register a Tool
+## 3. Verify in another process
 
-Use the `@tc.tool()` decorator to make any function a signed tool:
+Save this as `review.py`. Treat the expected key as a separate input. For this local exercise you control both files. Across a real trust boundary, the reviewer must obtain the pin through a trusted channel independent of the submitted receipt.
 
 ```python
-@tc.tool("calculator")
-def add(a: int, b: int) -> int:
-    """Add two numbers."""
-    return a + b
+from pathlib import Path
+from trustchain import verify_receipt
+
+pin = Path("producer.pub").read_text().strip()
+if not pin:
+    raise SystemExit("Missing trusted public key")
+
+report = verify_receipt("packing.tcreceipt", expected_public_key_b64=pin)
+if not report.valid:
+    raise SystemExit(report.errors)
+print(report.valid, report.signature_ok)
 ```
 
-### 3. Call the Tool
+## 4. Run both programs
 
-When you call the function, you get a `SignedResponse`:
+```bash
+python issue.py > producer.pub
+python review.py
+pin="$(cat producer.pub)"
+test -n "$pin" && tc receipt verify packing.tcreceipt --pin "$pin" --json
+```
+
+Expect `True True`. The CLI should report `"valid": true` and `"signature_ok": true`. The identity and witness fields are `null` because this receipt contains neither. Verify it again with `python review.py`. The check is repeatable.
+
+Run `issue.py` again only if you intend to create a new key and replace the sample receipt. To keep historical receipts, retain the corresponding **public** keys separately.
+
+## 5. Try a negative check
+
+Run this in the same directory. It changes a copy in memory, leaving the saved receipt intact.
 
 ```python
-result = add(2, 3)
+import json
+from pathlib import Path
+from trustchain import verify_receipt
 
-print(result.data)       # 5 (the actual result)
-print(result.signature)  # Base64-encoded Ed25519 signature
-print(result.nonce)      # Unique ID for replay protection
-print(result.timestamp)  # Unix timestamp
+pin = Path("producer.pub").read_text().strip()
+if not pin:
+    raise SystemExit("Missing trusted public key")
+copy = json.loads(Path("packing.tcreceipt").read_text())
+copy["envelope"]["data"]["units"] = 25
+result = verify_receipt(copy, expected_public_key_b64=pin)
+print(result.valid, result.signature_ok)  # False False
 ```
 
-### 4. Verify the Response
+For a live response, `tc.verify(answer)` also checks freshness and consumes the nonce by default. A second attempt can raise `NonceReplayError`. Use the receipt workflow above for repeatable review.
 
-```python
-is_valid = tc.verify(result)
-print(is_valid)  # True
-```
-
-## SignedResponse Fields
-
-| Field | Description |
-|-------|-------------|
-| `data` | The actual function return value |
-| `signature` | Ed25519 signature in Base64 |
-| `signature_id` | Unique signature identifier |
-| `nonce` | UUID for replay protection |
-| `timestamp` | Unix timestamp of creation |
-| `tool_id` | Identifier of the tool |
-| `parent_signature` | Reference to previous operation (Chain of Trust) |
-
-## Configuration
-
-```python
-from trustchain import TrustChain, TrustChainConfig
-
-config = TrustChainConfig(
-    algorithm="ed25519",
-    enable_nonce=True,
-    enable_cache=True,
-    cache_ttl=3600,
-)
-
-tc = TrustChain(config)
-```
-
-## Next Steps
-
-- [API Reference](API-Reference) - Full API documentation
-- [Examples](Examples) - Ready-to-use code examples
-- [Chain of Trust](Chain-of-Trust) - Link operations cryptographically
+[Try a different signer](https://github.com/petro1eum/trust_chain/wiki/Examples) · [API reference](https://github.com/petro1eum/trust_chain/wiki/API-Reference) · [Storage and keys](https://github.com/petro1eum/trust_chain/wiki/Architecture) · [Troubleshooting](https://github.com/petro1eum/trust_chain/wiki/FAQ)
